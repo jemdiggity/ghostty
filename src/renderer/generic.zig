@@ -3052,7 +3052,9 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     // Advance our index until we reach or pass
                     // our current x position in the shaper cells.
                     const shaper_cells_unwrapped = shaper_cells.?;
-                    while (run.offset + shaper_cells_unwrapped[shaper_cells_i].x < x) {
+                    while (shaper_cells_i < shaper_cells_unwrapped.len and
+                        run.offset + shaper_cells_unwrapped[shaper_cells_i].x < x)
+                    {
                         shaper_cells_i += 1;
                     }
                 }
@@ -3327,7 +3329,8 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     // If we encounter a shaper cell to the left of the current
                     // cell then we have some problems. This logic relies on x
                     // position monotonically increasing.
-                    assert(run.offset + shaped_cells[shaper_cells_i].x >= x);
+                    if (run.offset + shaped_cells[shaper_cells_i].x < x)
+                        return error.ShaperCellBehind;
 
                     // NOTE: An assumption is made here that a single cell will never
                     // be present in more than one shaper run. If that assumption is
