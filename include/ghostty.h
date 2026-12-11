@@ -1227,6 +1227,11 @@ GHOSTTY_API ghostty_surface_size_s ghostty_surface_size(ghostty_surface_t);
 GHOSTTY_API bool ghostty_surface_colors(ghostty_surface_t,
                                         bool,
                                         ghostty_surface_colors_s*);
+GHOSTTY_API size_t ghostty_surface_cell_font(ghostty_surface_t,
+                                             uint16_t,
+                                             uint16_t,
+                                             char*,
+                                             size_t);
 GHOSTTY_API uint64_t ghostty_surface_foreground_pid(ghostty_surface_t);
 GHOSTTY_API ghostty_string_s ghostty_surface_tty_name(ghostty_surface_t);
 GHOSTTY_API void ghostty_surface_set_color_scheme(ghostty_surface_t,

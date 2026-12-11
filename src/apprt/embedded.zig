@@ -2141,6 +2141,80 @@ pub const CAPI = struct {
         return true;
     }
 
+    /// Write the PostScript name of the font face the renderer draws the
+    /// viewport cell at (col, row) with into buf, and return its length,
+    /// or 0 for an empty cell, a cell no font has, or a sprite. A cell
+    /// under the preedit reports the preedit's codepoint, drawn as
+    /// regular text, as the renderer draws it.
+    export fn ghostty_surface_cell_font(
+        surface: *Surface,
+        col: u16,
+        row: u16,
+        buf: [*]u8,
+        cap: usize,
+    ) usize {
+        const core = &surface.core_surface;
+        const alloc = core.alloc;
+        const cp: u32, const style: font.Style, const presentation: ?font.Presentation = cell: {
+            core.renderer_state.mutex.lockUncancelable(global.io());
+            defer core.renderer_state.mutex.unlock(global.io());
+            const screen = core.renderer_state.terminal.screens.active;
+
+            if (core.renderer_state.preedit) |preedit| preedit: {
+                const cursor = screen.pages.pointFromPin(.viewport, screen.cursor.page_pin.*) orelse
+                    break :preedit;
+                const cursor_vp = cursor.viewport;
+                if (row != cursor_vp.y) break :preedit;
+                const range = preedit.range(cursor_vp.x, core.renderer_state.terminal.cols - 1);
+                if (col < range.start or col > range.end) break :preedit;
+                var x = range.start;
+                for (preedit.codepoints[range.cp_offset..]) |pcp| {
+                    const w: u16 = if (pcp.wide) 2 else 1;
+                    if (col < x + w) break :cell .{ pcp.codepoint, .regular, .text };
+                    x += w;
+                }
+                break :preedit;
+            }
+
+            const here = screen.pages.getCell(.{ .viewport = .{ .x = col, .y = row } }) orelse return 0;
+            const cell = if (here.cell.wide == .spacer_tail and col > 0)
+                screen.pages.getCell(.{ .viewport = .{ .x = col - 1, .y = row } }) orelse return 0
+            else
+                here;
+            const c = cell.cell;
+            if (c.isEmpty() or c.codepoint() == 0) return 0;
+            const s = cell.style();
+            const fstyle: font.Style = if (s.flags.bold and s.flags.italic)
+                .bold_italic
+            else if (s.flags.bold)
+                .bold
+            else if (s.flags.italic)
+                .italic
+            else
+                .regular;
+            break :cell .{ c.codepoint(), fstyle, null };
+        };
+
+        const grid = core.renderer.font_grid;
+        const index = (grid.getIndex(alloc, cp, style, presentation) catch return 0) orelse return 0;
+        if (index.special() != null) return 0;
+        grid.lock.lockSharedUncancelable(global.io());
+        defer grid.lock.unlockShared(global.io());
+        const face = grid.resolver.collection.getFace(index) catch return 0;
+        if (comptime font.options.backend != .coretext) {
+            const family = face.name(buf[0..cap]) catch return 0;
+            if (family.ptr != buf) {
+                if (family.len > cap) return 0;
+                @memcpy(buf[0..family.len], family);
+            }
+            return family.len;
+        }
+        const name = face.font.copyPostScriptName();
+        defer name.release();
+        const out = name.cstring(buf[0..cap], .utf8) orelse return 0;
+        return out.len;
+    }
+
     /// Returns the PID of the foreground process for the surface PTY.
     export fn ghostty_surface_foreground_pid(surface: *Surface) u64 {
         return surface.core_surface.getProcessInfo(.foreground_pid) orelse 0;
