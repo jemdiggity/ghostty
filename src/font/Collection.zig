@@ -89,6 +89,9 @@ pub const AddOptions = struct {
     size_adjustment: SizeAdjustment,
     /// Whether this is a fallback face.
     fallback: bool,
+    /// Whether this fallback face was chosen by the user's preferred
+    /// languages, see `Entry.by_language`.
+    by_language: bool = false,
 };
 
 pub const AddError =
@@ -143,6 +146,7 @@ pub fn add(
         .entry = .{
             .face = .{ .loaded = owned_face },
             .fallback = opts.fallback,
+            .by_language = opts.by_language,
             .scale_factor = .{ .scale = scale_factor },
         },
     });
@@ -181,6 +185,7 @@ pub fn addDeferred(
         .entry = .{
             .face = .{ .deferred = face },
             .fallback = opts.fallback,
+            .by_language = opts.by_language,
             .scale_factor = .{ .adjustment = opts.size_adjustment },
         },
     });
@@ -280,6 +285,36 @@ pub fn getIndex(
     var it = self.faces.get(style).constIterator(0);
     while (it.next()) |entry_or_alias| {
         if (entry_or_alias.getConstEntry().hasCodepoint(cp, p_mode)) {
+            return .{
+                .style = style,
+                .idx = @intCast(i),
+            };
+        }
+
+        i += 1;
+    }
+
+    // Not found
+    return null;
+}
+
+/// Like `getIndex`, but skips fallback faces that weren't chosen by the
+/// user's preferred languages. Use it for codepoints whose glyph depends
+/// on the language, such as the Han ideographs: a fallback face found
+/// for some other codepoint may draw them in another language's forms.
+pub fn getIndexByLanguage(
+    self: *const Collection,
+    cp: u32,
+    style: Style,
+    p_mode: PresentationMode,
+) ?Index {
+    var i: usize = 0;
+    var it = self.faces.get(style).constIterator(0);
+    while (it.next()) |entry_or_alias| {
+        const entry = entry_or_alias.getConstEntry();
+        if ((!entry.fallback or entry.by_language) and
+            entry.hasCodepoint(cp, p_mode))
+        {
             return .{
                 .style = style,
                 .idx = @intCast(i),
@@ -763,6 +798,11 @@ pub const Entry = struct {
     /// Whether this face is a fallback face, see
     /// main doc comment on Entry for more info.
     fallback: bool,
+
+    /// Whether this fallback face was chosen by the platform from the
+    /// user's preferred languages, rather than by a search that only
+    /// asked which fonts have a codepoint.
+    by_language: bool = false,
 
     /// Factor to multiply the collection size by for this face, or
     /// else the size adjustment that should be used to calculate

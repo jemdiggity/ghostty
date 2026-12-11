@@ -371,6 +371,32 @@ pub const Fontconfig = struct {
 };
 
 pub const CoreText = struct {
+    /// True if the glyph CoreText picks for this codepoint should follow
+    /// the user's preferred languages: the Han ideographs, which Unicode
+    /// unifies across Chinese, Japanese and Korean although each draws
+    /// them its own way, and the CJK punctuation, kana and fullwidth
+    /// forms that are drawn differently by language too. A fallback face
+    /// that was found for some other codepoint, by a search that knows
+    /// nothing of languages, must not be reused for these.
+    pub fn choosesByLanguage(cp: u32) bool {
+        if (comptime options.backend.hasFreetype()) return false;
+        return switch (cp) {
+            0x2E80...0x2FDF, // CJK and Kangxi radicals
+            0x2FF0...0x2FFF, // ideographic description characters
+            0x3000...0x30FF, // CJK symbols and punctuation, kana
+            0x3190...0x31FF, // kanbun, CJK strokes, katakana extension
+            0x3200...0x33FF, // enclosed CJK, CJK compatibility
+            0x3400...0x4DBF, // CJK unified ideographs extension A
+            0x4E00...0x9FFF, // CJK unified ideographs
+            0xF900...0xFAFF, // CJK compatibility ideographs
+            0xFE30...0xFE4F, // CJK compatibility forms
+            0xFF00...0xFFEF, // halfwidth and fullwidth forms
+            0x20000...0x3FFFF, // CJK unified ideographs extensions B on
+            => true,
+            else => false,
+        };
+    }
+
     /// Never fails, but returns an error union to match the other
     /// discovery backends, whose init can.
     pub fn init(lib: Library) error{}!CoreText {
@@ -486,17 +512,16 @@ pub const CoreText = struct {
         collection: *Collection,
         desc: Descriptor,
     ) !DiscoverIterator {
-        // If we have a codepoint within the CJK unified ideographs block
-        // then we fallback to macOS to find a font that supports it because
-        // there isn't a better way manually with CoreText that I can find that
-        // properly takes into account system locale.
+        // If we have a codepoint whose glyph depends on the language (the
+        // Han ideographs, kana, CJK punctuation) then we fallback to macOS
+        // to find a font that supports it because there isn't a better way
+        // manually with CoreText that I can find that properly takes into
+        // account the user's preferred languages.
         //
         // References:
         // - http://unicode.org/charts/PDF/U4E00.pdf
         // - https://chromium.googlesource.com/chromium/src/+/main/third_party/blink/renderer/platform/fonts/LocaleInFonts.md#unified-han-ideographs
-        if (desc.codepoint >= 0x4E00 and
-            desc.codepoint <= 0x9FFF)
-        han: {
+        if (choosesByLanguage(desc.codepoint)) han: {
             const han = try self.discoverCodepoint(
                 collection,
                 desc,
@@ -514,6 +539,7 @@ pub const CoreText = struct {
                 .list = list,
                 .variations = desc.variations,
                 .i = 0,
+                .by_language = true,
             };
         }
 
@@ -933,6 +959,10 @@ pub const CoreText = struct {
         list: []const *macos.text.FontDescriptor,
         variations: []const Variation,
         i: usize,
+
+        /// True if CoreText chose these fonts by the user's preferred
+        /// languages, see `choosesByLanguage`.
+        by_language: bool = false,
 
         pub fn deinit(self: *DiscoverIterator) void {
             for (self.list) |desc| {
@@ -1447,4 +1477,16 @@ test "windows" {
     var face = (try it.next()) orelse return error.TestFontNotFound;
     defer face.deinit();
     try testing.expect(face.hasCodepoint('A', null));
+}
+
+test "coretext chooses CJK fallbacks by language" {
+    if (options.backend != .coretext) return error.SkipZigTest;
+
+    const testing = std.testing;
+    for ([_]u32{ 0x76F4, 0x9AA8, 0x3402, 0x20B9F, 0xF900, 0x3042, 0x30A2, 0x3002, 0xFF71 }) |cp| {
+        try testing.expect(CoreText.choosesByLanguage(cp));
+    }
+    for ([_]u32{ 'A', 0x00B7, 0x2026, 0x2192, 0x2713, 0x25CF, 0x2588, 0xAC00, 0x1F600 }) |cp| {
+        try testing.expect(!CoreText.choosesByLanguage(cp));
+    }
 }
