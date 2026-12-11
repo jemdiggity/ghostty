@@ -117,6 +117,14 @@ pub fn deinit(self: *CodepointResolver, alloc: Allocator) void {
 ///      process with a regular font face satisfying ANY presentation for
 ///      the codepoint. If this fails, we return null.
 ///
+/// True if the font for this codepoint must be chosen by the user's
+/// preferred languages, which only some discovery backends can do.
+fn choosesByLanguage(cp: u32) bool {
+    if (comptime font.Discover == void) return false;
+    if (comptime !@hasDecl(font.Discover, "choosesByLanguage")) return false;
+    return font.Discover.choosesByLanguage(cp);
+}
+
 pub fn getIndex(
     self: *CodepointResolver,
     alloc: Allocator,
@@ -157,7 +165,10 @@ pub fn getIndex(
     };
 
     // If we can find the exact value, then return that.
-    if (self.collection.getIndex(cp, style, p_mode)) |value| return value;
+    if (if (choosesByLanguage(cp))
+        self.collection.getIndexByLanguage(cp, style, p_mode)
+    else
+        self.collection.getIndex(cp, style, p_mode)) |value| return value;
 
     // If we're not a regular font style, try looking for a regular font
     // that will satisfy this request. Blindly looking for unmatched styled
@@ -208,6 +219,10 @@ pub fn getIndex(
                     .style = style,
                     .fallback = true,
                     .size_adjustment = font.default_fallback_adjustment,
+                    .by_language = if (@hasField(@TypeOf(disco_it), "by_language"))
+                        disco_it.by_language
+                    else
+                        false,
                 }) catch {
                     deferred_face.deinit();
                     break :discover;
@@ -559,4 +574,96 @@ test "getIndex box glyph" {
     const idx = r.getIndex(alloc, 0x2500, .regular, null).?;
     try testing.expectEqual(Style.regular, idx.style);
     try testing.expectEqual(@backingInt(Collection.Index.Special.sprite), idx.idx);
+}
+
+test "getIndex picks a Han ideograph's fallback by language, not one already loaded" {
+    if (comptime font.options.backend != .coretext) return error.SkipZigTest;
+
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const macos = @import("macos");
+
+    // 直 is drawn differently in Japanese and in Chinese fonts.
+    const kanji: u32 = 0x76F4;
+
+    var lib = try Library.init(alloc);
+    defer lib.deinit();
+    var disco = Discover.init(lib);
+    defer disco.deinit();
+
+    var c = Collection.init();
+    c.load_options = .{ .library = lib };
+    {
+        errdefer c.deinit(alloc);
+        _ = try c.add(alloc, try .init(
+            lib,
+            font.embedded.regular,
+            .{ .size = .{ .points = 12, .xdpi = 96, .ydpi = 96 } },
+        ), .{
+            .style = .regular,
+            .fallback = false,
+            .size_adjustment = .none,
+        });
+    }
+
+    var r: CodepointResolver = .{ .collection = c, .discover = &disco };
+    defer r.deinit(alloc);
+
+    const name = struct {
+        fn name(f: *macos.text.Font, buf: []u8) ![]const u8 {
+            const str = f.copyPostScriptName();
+            defer str.release();
+            return str.cstring(buf, .utf8) orelse error.NameTooLong;
+        }
+    }.name;
+
+    // The font CoreText picks for the kanji by the preferred languages.
+    var expected_buf: [128]u8 = undefined;
+    const expected = expected: {
+        var it = try disco.discoverFallback(alloc, &r.collection, .{
+            .codepoint = kanji,
+            .size = 12,
+        });
+        defer it.deinit();
+        try testing.expect(it.by_language);
+        var face = (try it.next()).?;
+        defer face.deinit();
+        break :expected try name(face.ct.?.font, &expected_buf);
+    };
+
+    // A fallback face with the kanji that some other codepoint brought
+    // in, by a search that knows nothing of languages: a Chinese font if
+    // the languages chose a Japanese one, or the other way round.
+    var blind_buf: [128]u8 = undefined;
+    const blind = blind: for ([_][:0]const u8{ "PingFang SC", "Hiragino Sans" }) |family| {
+        var it = try disco.discover(alloc, .{ .family = family, .size = 12 });
+        defer it.deinit();
+        var face = (try it.next()) orelse continue;
+        const blind_name = try name(face.ct.?.font, &blind_buf);
+        if (std.mem.eql(u8, blind_name[0..3], expected[0..3]) or !face.hasCodepoint(kanji, null)) {
+            face.deinit();
+            continue;
+        }
+        break :blind try r.collection.addDeferred(alloc, face, .{
+            .style = .regular,
+            .fallback = true,
+            .size_adjustment = .none,
+        });
+    } else return error.SkipZigTest;
+
+    const idx = r.getIndex(alloc, kanji, .regular, null).?;
+    try testing.expect(idx.idx != blind.idx);
+    var got_buf: [128]u8 = undefined;
+    const got = try name((try r.collection.getFace(idx)).font, &got_buf);
+    try testing.expectEqualStrings(expected, got);
+
+    // A codepoint whose glyph doesn't depend on the language still
+    // takes the face that is already loaded.
+    const primary: Collection.Index = .{ .style = .regular, .idx = 0 };
+    for ([_]u32{ 0x203B, 0x2605, 0x25CE, 0x2252 }) |cp| {
+        if (r.collection.hasCodepoint(primary, cp, .any)) continue;
+        if (!r.collection.hasCodepoint(blind, cp, .any)) continue;
+        try testing.expectEqual(blind.idx, r.getIndex(alloc, cp, .regular, null).?.idx);
+        break;
+    }
 }
